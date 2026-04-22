@@ -1,0 +1,170 @@
+version: '3.8'
+
+services:
+  redpanda:
+    container_name: redpanda
+    image: redpandadata/redpanda:v25.2.3
+    command:
+      - redpanda start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+      - --pandaproxy-addr internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr internal://redpanda:8082,external://localhost:18082
+      - --schema-registry-addr internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr redpanda:33145
+      - --advertise-rpc-addr redpanda:33145
+      - --mode dev-container
+      - --smp 1
+    ports:
+      - 18081:18081
+      - 18082:18082
+      - 19092:19092
+      - 19644:9644
+    volumes:
+      - redpanda:/var/lib/redpanda/data
+    deploy:
+      resources:
+        limits:
+          cpus: '3'
+          memory: 6G
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+  console:
+    image: docker.redpanda.com/redpandadata/console:v3.2.1
+    platform: linux/amd64
+    profiles:
+      - monitoring
+    entrypoint: /bin/sh
+    command: -c "echo \"$$CONSOLE_CONFIG_FILE\" > /tmp/config.yml; /app/console"
+    environment:
+      CONFIG_FILEPATH: /tmp/config.yml
+      CONSOLE_CONFIG_FILE: |
+        kafka:
+          brokers: ["redpanda:9092"]
+        schemaRegistry:
+          enabled: true
+          urls: ["http://redpanda:8081"]
+        redpanda:
+          adminApi:
+            enabled: true
+            urls: ["http://redpanda:9644"]
+        kafkaConnect:
+          enabled: true
+          clusters:
+            - name: local-connect-cluster
+              url: http://connect:8083
+    ports:
+      - 8080:8080
+    depends_on:
+      - redpanda
+
+  questdb:
+    image: questdb/questdb:7.3.9
+    platform: linux/amd64
+    container_name: questdb
+    ports:
+      - "9000:9000"  # Web console
+      - "9009:9009"  # InfluxDB Line Protocol (ILP)
+      - "8812:8812"  # PostgreSQL-wire
+    volumes:
+      - questdb-data:/root/.questdb/db
+    environment:
+      - QDB_METRICS_ENABLED=true
+      - QDB_CAIRO_WRITE_MODE=ASYNC
+      - QDB_LINE_TCP_ENABLED=true
+      - QDB_LINE_TCP_AUTHENTICATION=disabled
+      - QDB_LINE_TCP_NET_BIND_TO=0.0.0.0:9009
+      - QDB_HTTP_ENABLED=true
+      - QDB_LINE_TCP_TLS_ENABLED=false
+
+  prefect-server:
+    image: prefecthq/prefect:3.6.27-python3.11-conda
+    container_name: prefect-server
+    command: prefect server start --host 0.0.0.0
+    ports:
+      - "4200:4200"  # Prefect UI
+    environment:
+      - PREFECT_API_URL=http://0.0.0.0:4200/api
+      - PREFECT_UI_URL=http://localhost:4200
+    depends_on:
+      - redpanda
+      - questdb
+    volumes:
+      - prefect-data:/root/.prefect
+    
+  prefect-worker:
+    image: prefecthq/prefect:3.6.27-python3.11-conda
+    container_name: prefect-worker
+    command: sh -c "pip install -U prefect-docker && until prefect work-pool create docker-pool --type docker --overwrite; do sleep 2; done && prefect worker start --pool docker-pool --type docker"
+    environment:
+      - PREFECT_API_URL=http://prefect-server:4200/api
+    depends_on:
+      - prefect-server
+    volumes:
+      - prefect-data:/root/.prefect
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+    volumes:
+      - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    depends_on:
+      - questdb
+
+  # Grafana (Visualization)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    depends_on:
+      - prometheus
+
+  # Main Application
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fininfo-app
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=redpanda:9092
+      - QUESTDB_HOST=questdb
+      - QUESTDB_PORT=9009
+      - DOCKER=true
+      - PYTHONUNBUFFERED=1
+    # env_file: .env
+    volumes:
+      - .:/app
+    ports:
+      - "8000:8000"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      questdb:
+        condition: service_started
+    networks:
+      - default
+      - app-network
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  redpanda:
+  questdb-data:
+  prefect-data:
+  grafana-data:

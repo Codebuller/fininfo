@@ -1,0 +1,33 @@
+.env
+.venv
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Notebook artifacts
+.ipynb_checkpoints/
+*.nbconvert.ipynb
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Generated data and research artifacts
+bybit_data/
+datasets/
+orderbook_history/
+trading_history/
+scraper_scripts/data/
+scraper_scripts/*.csv
+ds/outputs/
+portfolio_management/*.parquet
